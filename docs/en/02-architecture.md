@@ -1,182 +1,118 @@
 # Architecture
 
-This document describes the structural choices behind the MDE Foundations baseline: group organization, policy layering, and the interaction between them.
+This document describes the structural choices behind the MDE Foundations baseline: groups, targeting and policy types. It follows the model of the [blog series](https://blog.sebastienmiro.fr/series/mde-foundations/) (in French).
 
 ## Design principles
 
-The baseline is built on three principles.
+**One device, one policy per profile.** For antivirus, global firewall configuration and ASR, a device receives a single policy. There is no common baseline to stack.
 
-**A safety net first.** A catch-all group with non-negotiable minimum settings (active antivirus, Tamper Protection, EDR onboarding) ensures every Windows device in the tenant has a baseline of protection, whether or not it falls into a specific targeting group.
+**Self-sufficient policies.** Each policy holds the whole configuration for its scope. Unassigning one policy removes nothing from the others.
 
-**Layered policies over monolithic ones.** Rather than one large policy per area, the baseline uses small policies that layer on top of each other. The catch-all sets the minimum, production policies add stricter settings, pilot policies add the strictest. This layering relies on the merge behavior of Intune Endpoint Security policies.
+**Orphan coverage.** A Windows device outside the expected groups receives the catch-all policies.
 
-**Separation of workstations and servers.** Workstations and servers expose different attack surfaces and have different operational constraints. Their policies are kept distinct from the start, even when settings happen to be identical, to avoid splitting policies later.
+**Workstations and servers kept apart.** Their constraints differ, so their policies are separate from the start.
 
-## Group structure
+## Entra ID groups
 
-Five Entra ID groups, with clear roles.
+| Group | Type | Content |
+|---|---|---|
+| MDE-Pilot-Workstations-Wave1 | Static | About 10% of workstations, varied profiles |
+| MDE-Pilot-Workstations-Wave2 | Static | About 30% more, once Wave1 is validated |
+| MDE-Production-Workstations | Dynamic | All workstations (`WRK-` prefix) |
+| MDE-Pilot-Servers-Wave1 | Static | 2 to 5 non-critical servers |
+| MDE-Pilot-Servers-Wave2 | Static | A few more servers, varied roles |
+| MDE-Production-Servers | Dynamic | All servers (`SRV-` prefix) |
 
-```mermaid
-graph TD
-    A[Entra ID Tenant] --> B[MDE-CatchAll-Windows<br/>dynamic]
-    A --> C[MDE-Pilot-Workstations<br/>static - 5 to 20 devices]
-    A --> D[MDE-Production-Workstations<br/>dynamic]
-    A --> E[MDE-Pilot-Servers<br/>static - 2 to 5 servers]
-    A --> F[MDE-Production-Servers<br/>dynamic]
+A pilot device remains a member of the production group. Assignment exclusions keep it from receiving both policies. Wave groups are emptied at the end of each deployment cycle.
 
-    B -.covers.-> G[All Windows devices]
-    C -.covers.-> H[Validation workstations]
-    D -.covers.-> I[Production workstations excl. pilot]
-    E -.covers.-> J[Validation servers]
-    F -.covers.-> K[Production servers excl. pilot]
+Workstation dynamic rule:
 
-    style B fill:#cfe8ff,stroke:#0066cc
-    style C fill:#ffe8cc,stroke:#cc6600
-    style D fill:#d4f4d4,stroke:#006600
-    style E fill:#ffe8cc,stroke:#cc6600
-    style F fill:#d4f4d4,stroke:#006600
+```
+(device.deviceOSType -eq "Windows") and (device.displayName -startsWith "WRK-")
 ```
 
-### Why dynamic for catch-all and production, static for pilots
+Server dynamic rule:
 
-Catch-all and production groups should be self-maintaining. New devices joining the tenant should automatically receive their policies without manual intervention. That is what dynamic groups provide.
-
-Pilot groups are intentionally managed manually. Adding a device to a pilot group is a deliberate act: it indicates that this device is willing to receive the strictest settings first, in exchange for advance warning of any breaking change.
-
-## Policy layering
-
-Intune Endpoint Security policies merge when multiple policies target the same device.
-
-```mermaid
-flowchart LR
-    A[Multiple policies<br/>on a single device] --> B{Setting type?}
-    B -->|List<br/>exclusions, ASR rules| C[Merge<br/>Union of values]
-    B -->|Single value<br/>Tamper, Cloud Block| D{Values<br/>identical?}
-    D -->|Yes| E[Normal application]
-    D -->|No| F[Conflict<br/>Most secure value wins]
-
-    style C fill:#d4f4d4,stroke:#006600
-    style E fill:#d4f4d4,stroke:#006600
-    style F fill:#ffd4d4,stroke:#cc0000
+```
+(device.deviceOSType -startsWith "Windows") and (device.displayName -startsWith "SRV-")
 ```
 
-This behavior is what makes the layered approach safe. The catch-all sets a floor; production policies can only raise the floor, never lower it.
+Servers managed through Security Management for MDE report `Windows Server` in `deviceOSType`. A `-eq "Windows"` rule would leave them out of the group.
 
-## Policy hierarchy
+## Windows-Only assignment filter
 
-Three layers stacked from broadest to most restrictive.
+`All Devices` also contains iOS, Android and macOS devices. The `Windows-Only` filter restricts policies to Windows devices. Create it in `intune.microsoft.com > Devices > Filters`, platform `Windows 10 and later`:
 
-```mermaid
-flowchart TB
-    subgraph "Layer 3 - Pilot (strictest)"
-        P1[AV Cloud Block High Plus]
-        P2[Progressive Office ASR rules]
-    end
-
-    subgraph "Layer 2 - Production"
-        Pr1[AV parameters by device type]
-        Pr2[WS/Srv firewall rules]
-    end
-
-    subgraph "Layer 1 - Catch-all (floor)"
-        C1[EDR Onboarding]
-        C2[AV Cloud Block High]
-        C3[Tamper Protection]
-        C4[Global firewall configuration]
-        C5[Low-risk ASR rules in Block]
-    end
-
-    Layer1 --> Layer2 --> Layer3
-
-    style P1 fill:#ffe8cc
-    style P2 fill:#ffe8cc
-    style Pr1 fill:#d4f4d4
-    style Pr2 fill:#d4f4d4
-    style C1 fill:#cfe8ff
-    style C2 fill:#cfe8ff
-    style C3 fill:#cfe8ff
-    style C4 fill:#cfe8ff
-    style C5 fill:#cfe8ff
+```
+(device.deviceTrustType -ne "Azure AD registered")
 ```
 
-## Application flow on a device
+The platform already restricts the filter to Windows. The rule also leaves out personal devices that are only registered in Entra ID.
 
-Concrete view of what a device receives based on its group membership.
+Assignment filters are not supported on devices managed through Security Management for MDE, which ignore them ([Microsoft documentation](https://learn.microsoft.com/en-us/intune/intune-service/protect/mde-security-integration)). The documentation does not state whether `All Devices` contains these devices either. Before relying on the catch-all for an orphan server, check it on a test server outside the six groups. If it does not receive the policy, add it to a server group.
+
+## Policy types
+
+| Type | Target | Policies |
+|---|---|---|
+| Universal | All Devices + `Windows-Only` | MDE-EDR-Onboarding, MDE-ASR-Audit-Plus-LSASS (at first) |
+| Catch-all | All Devices + `Windows-Only`, excluding the 6 groups | MDE-AV-CatchAll, MDE-FW-CatchAll |
+| Specific | One scope, pilots excluded from production | All others |
 
 ```mermaid
 flowchart TD
-    Device[New Windows workstation<br/>WRK-001 registered in Entra ID]
-    
-    Device --> G1{In MDE-CatchAll-Windows?}
-    G1 -->|Yes - automatic| L1[Receives catch-all baseline<br/>EDR + minimal AV + global FW + low-risk ASR]
-    
-    L1 --> G2{In MDE-Production-Workstations?}
-    G2 -->|Yes - dynamic rule<br/>name starts with WRK-| L2[Receives WS production layer<br/>WS AV + WS FW rules]
-    
-    L2 --> G3{In MDE-Pilot-Workstations?}
-    G3 -->|No - default| L3[Final configuration applied]
-    G3 -->|Yes - manual add| L4[Receives in addition<br/>AV Cloud Block High Plus<br/>Office ASR under validation]
-    
-    L4 --> L3
+    A[Windows device] --> B{Workstation Wave1 or Wave2?}
+    B -->|Yes| C[Pilot workstation policies]
+    B -->|No| D{Production workstations?}
+    D -->|Yes| E[Production workstation policies]
+    D -->|No| F{Server Wave1 or Wave2?}
+    F -->|Yes| H[Pilot server policies]
+    F -->|No| I{Production servers?}
+    I -->|Yes| J[Production server policies]
+    I -->|No| K[Orphan: catch-all policies]
 
-    style L1 fill:#cfe8ff
-    style L2 fill:#d4f4d4
-    style L4 fill:#ffe8cc
-    style L3 fill:#ffffff,stroke:#000,stroke-width:2px
+    style C fill:#ffe8cc
+    style E fill:#d4f4d4
+    style H fill:#ffe8cc
+    style J fill:#d4f4d4
+    style K fill:#fff4cc
 ```
 
 ## Assignment matrix
 
-Which policy applies to which group:
+| Policy | Include | Exclude |
+|---|---|---|
+| MDE-EDR-Onboarding | All Devices + `Windows-Only` | none |
+| MDE-AV-CatchAll | All Devices + `Windows-Only` | the 6 groups |
+| MDE-AV-Workstations-Production | MDE-Production-Workstations | Wave1, Wave2 (workstations) |
+| MDE-AV-Workstations-Pilot | Wave1, Wave2 (workstations) | none |
+| MDE-AV-Servers-Production | MDE-Production-Servers | Wave1, Wave2 (servers) |
+| MDE-AV-Servers-Pilot | Wave1, Wave2 (servers) | none |
+| MDE-FW-CatchAll | All Devices + `Windows-Only` | the 6 groups |
+| MDE-FW-Workstations | MDE-Production-Workstations | Wave1, Wave2 (workstations) |
+| MDE-FW-Workstations-Pilot | Wave1, Wave2 (workstations) | none |
+| MDE-FW-Rules-Workstations | MDE-Production-Workstations | Wave1, Wave2 (workstations) |
+| MDE-FW-Rules-Workstations-Pilot | Wave1, Wave2 (workstations) | none |
+| MDE-FW-Servers | MDE-Production-Servers | Wave1, Wave2 (servers) |
+| MDE-FW-Servers-Pilot | Wave1, Wave2 (servers) | none |
+| MDE-ASR-Audit-Plus-LSASS | All Devices + `Windows-Only` | none at first, then the groups moved to FullBlock |
+| MDE-ASR-FullBlock | unassigned at first, then Wave1, Wave2 and production | none |
 
-| Policy | CatchAll | Pilot WS | Prod WS | Pilot Srv | Prod Srv |
-|---|---|---|---|---|---|
-| MDE-EDR-Onboarding | ✓ | | | | |
-| MDE-AV-CatchAll | ✓ | | | | |
-| MDE-AV-Workstations-Production | | | ✓ | | |
-| MDE-AV-Servers-Production | | | | | ✓ |
-| MDE-AV-Workstations-Pilot | | ✓ | | | |
-| MDE-AV-Servers-Pilot | | | | ✓ | |
-| MDE-FW-CatchAll | ✓ | | | | |
-| MDE-FW-Rules-Workstations | | ✓ | ✓ | | |
-| MDE-FW-Rules-Servers | | | | ✓ | ✓ |
-| MDE-ASR-LowRisk-Block | ✓ | | | | |
-| MDE-ASR-Office-Audit (initial phase) | | ✓ | | | |
-| MDE-ASR-Office-Warn (after pilot) | | | ✓ | | |
-| MDE-ASR-Office-Block (after Warn) | | | ✓ | | |
+## Firewall: global configuration and rules
 
-## Why no Office ASR policies on servers
+Intune separates the global configuration (`Microsoft Defender Firewall` profile) from the rules (`Microsoft Defender Firewall Rules` profile). A workstation therefore receives two firewall policies, one of each profile. These two profiles do not conflict ([Microsoft documentation](https://learn.microsoft.com/en-us/intune/intune-service/protect/endpoint-security-firewall-policy)).
 
-ASR rules targeting Office applications (`Block all Office applications from creating child processes`, `Block Win32 API calls from Office macros`, etc.) don't make sense in a typical server context. Servers don't run Office applications under interactive sessions.
-
-Exceptions exist (legacy SharePoint with server-side Office automation), but they are rare and should be handled with dedicated policies, outside the standard baseline.
-
-## Why a single EDR onboarding policy for workstations and servers
-
-The onboarding policy is identical for both: same package, same sample sharing configuration, same telemetry reporting frequency. Splitting it would add complexity without benefit.
-
-Differentiation between workstations and servers happens in subsequent policies (antivirus, firewall, ASR), not in onboarding.
+Servers only receive the global configuration. Their rules depend on the role, the administration method and the network.
 
 ## Naming convention
 
-All policies follow this pattern:
-
 ```
-MDE-<Category>-<Scope>[-<Subscope>]
+MDE-<Category>-<Scope>[-<Sub-scope>]
 ```
 
-Examples:
-
-- `MDE-EDR-Onboarding`
-- `MDE-AV-CatchAll`
-- `MDE-AV-Workstations-Production`
-- `MDE-FW-Rules-Servers`
-- `MDE-ASR-LowRisk-Block`
-- `MDE-ASR-Office-Audit`
-
-This naming makes policies easy to identify, filter, and reason about. Renaming a policy after deployment should be avoided, as it can break documentation references.
+Categories: `EDR`, `AV`, `FW`, `FW-Rules`, `ASR`. The `Pilot` suffix marks the version meant for Wave1 and Wave2.
 
 ## Next steps
 
-- [03-policies-reference.md](03-policies-reference.md) - exhaustive list of every parameter in every policy
-- [04-deployment-plan.md](04-deployment-plan.md) - week-by-week deployment calendar
+- [03-policies-reference.md](03-policies-reference.md): settings of each policy
+- [04-deployment-plan.md](04-deployment-plan.md): deployment calendar

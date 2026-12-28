@@ -131,24 +131,15 @@ Les exclusions ASR fonctionnent différemment des exclusions antivirus. Toujours
 
 ### Structure d'une exclusion ASR par règle
 
-Format : `{GUID de la règle}|{chemin du processus}`
-
-Exemple pour exclure un processus métier de la règle `Block all Office applications from creating child processes` :
+Dans Intune, la section *ASR Only Per Rule Exclusions* apparaît sous chaque règle dont le mode est configuré. On y saisit le chemin du fichier ou du dossier. Exemple pour la règle `Block all Office applications from creating child processes` :
 
 ```
-d4f940ab-401b-4efc-aadc-ad5f3c50688a|C:\Program Files\AppMetier\AppMetier.exe
+C:\Program Files\AppMetier\AppMetier.exe
 ```
 
-### Policy d'exclusions ASR
+### Emplacement des exclusions
 
-Créer une policy dédiée :
-
-| Champ | Valeur |
-|---|---|
-| Nom | MDE-ASR-Exclusions |
-| Profil | Règles de réduction de la surface d'attaque |
-| Paramètre | ASR Only Per Rule Exclusions |
-| Affectation | Tous les groupes nécessitant l'exclusion |
+Les exclusions se saisissent dans `MDE-ASR-FullBlock`. Une policy réservée aux exclusions n'est pas possible : voir [03-reference-policies.md](03-reference-policies.md#exclusions-par-règle). Tenir le registre des exclusions à part.
 
 ## Règles firewall additionnelles
 
@@ -159,13 +150,11 @@ Le socle pose les règles de base. Pour des règles applicatives spécifiques (I
 ```mermaid
 flowchart TD
     A[Serveurs IIS] --> B[Groupe MDE-Servers-IIS]
-    B --> C[Socle catch-all<br/>déjà appliqué]
-    B --> D[Règles serveurs<br/>déjà appliquées]
+    B --> C[MDE-FW-Servers<br/>configuration globale]
     B --> E[Nouvelle policy<br/>MDE-FW-Rules-IIS]
     E --> F[Allow Inbound HTTPS 443<br/>Allow Inbound HTTP 80 redirect]
 
     style C fill:#cfe8ff
-    style D fill:#d4f4d4
     style E fill:#ffe8cc
 ```
 
@@ -208,14 +197,12 @@ Si l'équipe découvre MDE et son exploitation, prévoir une période de montée
 
 ### Postes de développeurs
 
-Les postes de développeurs ont des usages atypiques (compilation, exécution de binaires non signés, scripts). Ils déclenchent davantage de règles ASR.
+Les postes de développeurs compilent et exécutent des binaires non signés. Ils déclenchent davantage de règles ASR.
 
-Approche recommandée :
-
-- Créer un groupe `MDE-Developers-Workstations` dédié
-- Y déployer les policies AV et FW standards
-- Pour ASR Office, utiliser le mode Warn plutôt que Block sur ce groupe (en assumant que les développeurs sont avertis et capables de débloquer un faux positif en connaissance de cause)
-- Maintenir une liste d'exclusions spécifique aux outils de développement utilisés
+- Créer un groupe `MDE-Developers-Workstations` et une policy ASR complète, `MDE-ASR-Developers`.
+- Y utiliser le mode Warn pour les règles qui le prennent en charge. La règle sur l'injection de code par Office n'accepte qu'Audit ou Block, celle sur LSASS reste en Block.
+- Exclure ce groupe de `MDE-ASR-FullBlock` et de `MDE-ASR-Audit-Plus-LSASS`, pour que ces postes ne reçoivent qu'une policy ASR.
+- Leur laisser les policies antivirus et firewall des postes.
 
 ### Serveurs de virtualisation (Hyper-V)
 
@@ -227,7 +214,8 @@ Si une gestion explicite des exclusions est préférée pour des raisons d'audit
 
 Les contrôleurs de domaine sont des serveurs particulièrement sensibles. Quelques recommandations :
 
-- Affecter les contrôleurs de domaine au groupe `MDE-Pilot-Servers` même en production, pour bénéficier du Cloud Block Level High Plus et identifier rapidement tout comportement suspect
+- Les intégrer en dernier, après la validation des autres serveurs. Ils n'ont pas leur place dans les groupes Wave1
+- S'ils sont gérés par Security Management for MDE, l'activer explicitement pour les contrôleurs de domaine. Les policies firewall n'y sont pas prises en charge
 - Vérifier que les exclusions automatiques liées au rôle AD DS sont bien appliquées
 - Activer Live Response sur ces serveurs (MDE P2 requis)
 - Définir une procédure d'investigation prioritaire en cas d'alerte EDR
@@ -236,7 +224,7 @@ Les contrôleurs de domaine sont des serveurs particulièrement sensibles. Quelq
 
 Pour les environnements soumis à des exigences réglementaires fortes, plusieurs ajustements :
 
-- Désactiver `Disable Auto Exclusions` pour gérer toutes les exclusions de manière explicite et auditable
+- Passer `Disable Auto Exclusions` à `Enabled` pour gérer toutes les exclusions de manière explicite et auditable
 - Configurer `Submit Samples Consent` sur `Never send` ou `Always prompt` selon la classification des données
 - Tracer toutes les modifications de policies dans un registre indépendant
 - Programmer des revues de configuration trimestrielles plutôt que semestrielles

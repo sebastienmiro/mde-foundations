@@ -1,182 +1,118 @@
 # Architecture
 
-Ce document décrit les choix structurels du socle MDE Foundations : organisation des groupes, superposition des policies, et interaction entre les deux.
+Ce document décrit les choix structurels du socle MDE Foundations : groupes, ciblage et types de policies. Il suit le modèle de la [série du blog](https://blog.sebastienmiro.fr/series/mde-foundations/).
 
 ## Principes de conception
 
-Le socle repose sur trois principes.
+**Un appareil, une policy par profil.** Pour l'antivirus, la configuration globale du firewall et l'ASR, un appareil reçoit une seule policy. Il n'y a pas de socle commun à empiler.
 
-**Un filet de sécurité d'abord.** Un groupe catch-all avec des paramètres minimaux non négociables (antivirus actif, Tamper Protection, onboarding EDR) garantit que tout appareil Windows du tenant dispose d'un socle de protection, qu'il tombe ou non dans un groupe de ciblage spécifique.
+**Des policies autosuffisantes.** Chaque policy contient toute la configuration de son périmètre. Désaffecter une policy ne retire rien aux autres.
 
-**Des policies en couches plutôt qu'une policy monolithique.** Plutôt qu'une grosse policy par domaine, le socle utilise plusieurs petites policies qui se superposent. Le catch-all pose le minimum, les policies de production ajoutent les paramètres plus stricts, les policies pilote ajoutent les plus stricts. Cette logique de superposition s'appuie sur le comportement de fusion des policies Endpoint Security d'Intune.
+**Une couverture des orphelins.** Un appareil Windows hors des groupes prévus reçoit les policies catch-all.
 
-**Séparation postes et serveurs.** Postes de travail et serveurs exposent des surfaces d'attaque différentes et ont des contraintes opérationnelles distinctes. Leurs policies sont séparées dès le départ, même lorsque les paramètres sont identiques, pour éviter d'avoir à scinder les affectations ultérieurement.
+**Une séparation des postes et des serveurs.** Leurs contraintes diffèrent, leurs policies sont distinctes dès le départ.
 
-## Structure des groupes
+## Groupes Entra ID
 
-Cinq groupes Entra ID, chacun avec un rôle clair.
+| Groupe | Type | Contenu |
+|---|---|---|
+| MDE-Pilot-Workstations-Wave1 | Statique | Environ 10 % des postes, profils variés |
+| MDE-Pilot-Workstations-Wave2 | Statique | Environ 30 % supplémentaires, après validation de Wave1 |
+| MDE-Production-Workstations | Dynamique | Tous les postes (préfixe `WRK-`) |
+| MDE-Pilot-Servers-Wave1 | Statique | 2 à 5 serveurs non critiques |
+| MDE-Pilot-Servers-Wave2 | Statique | Quelques serveurs de plus, rôles variés |
+| MDE-Production-Servers | Dynamique | Tous les serveurs (préfixe `SRV-`) |
 
-```mermaid
-graph TD
-    A[Tenant Entra ID] --> B[MDE-CatchAll-Windows<br/>dynamique]
-    A --> C[MDE-Pilot-Workstations<br/>statique - 5 à 20 postes]
-    A --> D[MDE-Production-Workstations<br/>dynamique]
-    A --> E[MDE-Pilot-Servers<br/>statique - 2 à 5 serveurs]
-    A --> F[MDE-Production-Servers<br/>dynamique]
+Un appareil pilote reste membre du groupe de production. Ce sont les exclusions d'affectation qui lui évitent de recevoir les deux policies. Les groupes Wave sont vidés à la fin de chaque cycle de déploiement.
 
-    B -.couvre.-> G[Tous les appareils Windows]
-    C -.couvre.-> H[Postes de validation]
-    D -.couvre.-> I[Postes en production hors pilote]
-    E -.couvre.-> J[Serveurs de validation]
-    F -.couvre.-> K[Serveurs en production hors pilote]
+Règle dynamique des postes :
 
-    style B fill:#cfe8ff,stroke:#0066cc
-    style C fill:#ffe8cc,stroke:#cc6600
-    style D fill:#d4f4d4,stroke:#006600
-    style E fill:#ffe8cc,stroke:#cc6600
-    style F fill:#d4f4d4,stroke:#006600
+```
+(device.deviceOSType -eq "Windows") and (device.displayName -startsWith "WRK-")
 ```
 
-### Pourquoi dynamique pour catch-all et production, statique pour les pilotes
+Règle dynamique des serveurs :
 
-Les groupes catch-all et production doivent être autonomes. Les nouveaux appareils joignant le tenant doivent recevoir automatiquement leurs policies sans intervention manuelle. C'est ce que permettent les groupes dynamiques.
-
-Les groupes pilote sont volontairement gérés manuellement. Ajouter un appareil à un groupe pilote est un acte délibéré : il indique que cet appareil accepte de recevoir les paramètres les plus stricts en premier, en échange d'un avertissement préalable en cas de configuration cassante.
-
-## Superposition des policies
-
-Les policies Endpoint Security d'Intune fusionnent lorsque plusieurs policies ciblent un même appareil.
-
-```mermaid
-flowchart LR
-    A[Plusieurs policies<br/>sur un même appareil] --> B{Type de paramètre ?}
-    B -->|Liste<br/>exclusions, règles ASR| C[Fusion<br/>Union des valeurs]
-    B -->|Valeur simple<br/>Tamper, Cloud Block| D{Valeurs<br/>identiques ?}
-    D -->|Oui| E[Application normale]
-    D -->|Non| F[Conflit<br/>La valeur la plus sécurisée gagne]
-
-    style C fill:#d4f4d4,stroke:#006600
-    style E fill:#d4f4d4,stroke:#006600
-    style F fill:#ffd4d4,stroke:#cc0000
+```
+(device.deviceOSType -startsWith "Windows") and (device.displayName -startsWith "SRV-")
 ```
 
-Ce comportement est ce qui rend l'approche en couches sécurisée. Le catch-all pose un plancher ; les policies de production ne peuvent que relever ce plancher, jamais l'abaisser.
+Les serveurs gérés par Security Management for MDE ont pour valeur `Windows Server` dans `deviceOSType`. Une règle `-eq "Windows"` les laisserait hors du groupe.
 
-## Hiérarchie des policies
+## Filtre d'affectation Windows-Only
 
-Trois niveaux superposés, du plus large au plus restrictif.
+`All Devices` contient aussi les appareils iOS, Android et macOS. Le filtre `Windows-Only` limite les policies aux appareils Windows. Il se crée dans `intune.microsoft.com > Appareils > Filtres`, plateforme `Windows 10 et plus tard` :
 
-```mermaid
-flowchart TB
-    subgraph "Niveau 3 - Pilote (le plus strict)"
-        P1[AV Cloud Block High Plus]
-        P2[Règles ASR Office progressives]
-    end
-
-    subgraph "Niveau 2 - Production"
-        Pr1[Paramètres AV par type d'appareil]
-        Pr2[Règles firewall WS/Srv]
-    end
-
-    subgraph "Niveau 1 - Catch-all (plancher)"
-        C1[Onboarding EDR]
-        C2[AV Cloud Block High]
-        C3[Tamper Protection]
-        C4[Configuration firewall globale]
-        C5[Règles ASR faible risque en Block]
-    end
-
-    Niveau1 --> Niveau2 --> Niveau3
-
-    style P1 fill:#ffe8cc
-    style P2 fill:#ffe8cc
-    style Pr1 fill:#d4f4d4
-    style Pr2 fill:#d4f4d4
-    style C1 fill:#cfe8ff
-    style C2 fill:#cfe8ff
-    style C3 fill:#cfe8ff
-    style C4 fill:#cfe8ff
-    style C5 fill:#cfe8ff
+```
+(device.deviceTrustType -ne "Azure AD registered")
 ```
 
-## Flux d'application sur un appareil
+La plateforme limite déjà le filtre à Windows. La règle écarte en plus les appareils personnels simplement enregistrés dans Entra ID.
 
-Vue concrète de ce qu'un appareil reçoit selon son appartenance aux groupes.
+Les filtres d'affectation ne sont pas pris en charge sur les appareils gérés par Security Management for MDE, qui les ignorent ([documentation Microsoft](https://learn.microsoft.com/en-us/intune/intune-service/protect/mde-security-integration)). La documentation ne précise pas non plus si `All Devices` contient ces appareils. Avant de compter sur le catch-all pour un serveur orphelin, le vérifier sur un serveur de test placé hors des six groupes. S'il ne reçoit pas la policy, l'ajouter à un groupe serveurs.
+
+## Types de policies
+
+| Type | Cible | Policies |
+|---|---|---|
+| Universelle | All Devices + `Windows-Only` | MDE-EDR-Onboarding, MDE-ASR-Audit-Plus-LSASS (au départ) |
+| Catch-all | All Devices + `Windows-Only`, exclusion des 6 groupes | MDE-AV-CatchAll, MDE-FW-CatchAll |
+| Spécifique | Un périmètre, pilotes exclus de la production | Toutes les autres |
 
 ```mermaid
 flowchart TD
-    Device[Nouveau poste Windows<br/>WRK-001 enregistré dans Entra ID]
-    
-    Device --> G1{Dans MDE-CatchAll-Windows ?}
-    G1 -->|Oui automatique| L1[Reçoit le socle catch-all<br/>EDR + AV minimal + FW global + ASR low risk]
-    
-    L1 --> G2{Dans MDE-Production-Workstations ?}
-    G2 -->|Oui via règle dynamique<br/>nom commence par WRK-| L2[Reçoit la couche production WS<br/>AV WS + FW rules WS]
-    
-    L2 --> G3{Dans MDE-Pilot-Workstations ?}
-    G3 -->|Non par défaut| L3[Configuration finale appliquée]
-    G3 -->|Oui ajout manuel| L4[Reçoit en plus<br/>AV Cloud Block High Plus<br/>ASR Office en cours de validation]
-    
-    L4 --> L3
+    A[Appareil Windows] --> B{Poste Wave1 ou Wave2 ?}
+    B -->|Oui| C[Policies postes pilotes]
+    B -->|Non| D{Production postes ?}
+    D -->|Oui| E[Policies postes production]
+    D -->|Non| F{Serveur Wave1 ou Wave2 ?}
+    F -->|Oui| H[Policies serveurs pilotes]
+    F -->|Non| I{Production serveurs ?}
+    I -->|Oui| J[Policies serveurs production]
+    I -->|Non| K[Orphelin : policies catch-all]
 
-    style L1 fill:#cfe8ff
-    style L2 fill:#d4f4d4
-    style L4 fill:#ffe8cc
-    style L3 fill:#ffffff,stroke:#000,stroke-width:2px
+    style C fill:#ffe8cc
+    style E fill:#d4f4d4
+    style H fill:#ffe8cc
+    style J fill:#d4f4d4
+    style K fill:#fff4cc
 ```
 
 ## Matrice d'affectation
 
-Affectation de chaque policy aux groupes correspondants.
+| Policy | Include | Exclude |
+|---|---|---|
+| MDE-EDR-Onboarding | All Devices + `Windows-Only` | aucune |
+| MDE-AV-CatchAll | All Devices + `Windows-Only` | les 6 groupes |
+| MDE-AV-Workstations-Production | MDE-Production-Workstations | Wave1, Wave2 (postes) |
+| MDE-AV-Workstations-Pilot | Wave1, Wave2 (postes) | aucune |
+| MDE-AV-Servers-Production | MDE-Production-Servers | Wave1, Wave2 (serveurs) |
+| MDE-AV-Servers-Pilot | Wave1, Wave2 (serveurs) | aucune |
+| MDE-FW-CatchAll | All Devices + `Windows-Only` | les 6 groupes |
+| MDE-FW-Workstations | MDE-Production-Workstations | Wave1, Wave2 (postes) |
+| MDE-FW-Workstations-Pilot | Wave1, Wave2 (postes) | aucune |
+| MDE-FW-Rules-Workstations | MDE-Production-Workstations | Wave1, Wave2 (postes) |
+| MDE-FW-Rules-Workstations-Pilot | Wave1, Wave2 (postes) | aucune |
+| MDE-FW-Servers | MDE-Production-Servers | Wave1, Wave2 (serveurs) |
+| MDE-FW-Servers-Pilot | Wave1, Wave2 (serveurs) | aucune |
+| MDE-ASR-Audit-Plus-LSASS | All Devices + `Windows-Only` | aucune au départ, puis les groupes passés en FullBlock |
+| MDE-ASR-FullBlock | non affectée au départ, puis Wave1, Wave2 et production | aucune |
 
-| Policy | CatchAll | Pilot WS | Prod WS | Pilot Srv | Prod Srv |
-|---|---|---|---|---|---|
-| MDE-EDR-Onboarding | ✓ | | | | |
-| MDE-AV-CatchAll | ✓ | | | | |
-| MDE-AV-Workstations-Production | | | ✓ | | |
-| MDE-AV-Servers-Production | | | | | ✓ |
-| MDE-AV-Workstations-Pilot | | ✓ | | | |
-| MDE-AV-Servers-Pilot | | | | ✓ | |
-| MDE-FW-CatchAll | ✓ | | | | |
-| MDE-FW-Rules-Workstations | | ✓ | ✓ | | |
-| MDE-FW-Rules-Servers | | | | ✓ | ✓ |
-| MDE-ASR-LowRisk-Block | ✓ | | | | |
-| MDE-ASR-Office-Audit (phase initiale) | | ✓ | | | |
-| MDE-ASR-Office-Warn (après pilote) | | | ✓ | | |
-| MDE-ASR-Office-Block (après Warn) | | | ✓ | | |
+## Firewall : configuration globale et règles
 
-## Pourquoi pas de policies ASR Office sur serveurs
+Intune sépare la configuration globale (profil `Pare-feu Microsoft Defender`) et les règles (profil `Règles de pare-feu Microsoft Defender`). Un poste reçoit donc deux policies firewall, une de chaque profil. Ces deux profils n'entrent pas en conflit ([documentation Microsoft](https://learn.microsoft.com/en-us/intune/intune-service/protect/endpoint-security-firewall-policy)).
 
-Les règles ASR ciblant les applications Office (`Block all Office applications from creating child processes`, `Block Win32 API calls from Office macros`, etc.) n'ont pas de sens dans un contexte serveur classique. Les serveurs n'exécutent pas d'applications Office sous session interactive.
-
-Des exceptions existent (SharePoint legacy avec automation Office côté serveur), mais elles sont rares et doivent être gérées avec des policies dédiées, en dehors du socle standard.
-
-## Pourquoi une seule policy d'onboarding EDR pour postes et serveurs
-
-La policy d'onboarding est identique pour les deux : même package, même configuration de partage d'échantillons, même fréquence de remontée télémétrique. La séparer ajouterait de la complexité sans bénéfice.
-
-La différenciation postes / serveurs se fait dans les policies suivantes (antivirus, firewall, ASR), pas dans l'onboarding.
+Les serveurs ne reçoivent que la configuration globale. Leurs règles dépendent du rôle, du mode d'administration et du réseau.
 
 ## Convention de nommage
-
-Toutes les policies suivent ce schéma :
 
 ```
 MDE-<Catégorie>-<Périmètre>[-<Sous-périmètre>]
 ```
 
-Exemples :
-
-- `MDE-EDR-Onboarding`
-- `MDE-AV-CatchAll`
-- `MDE-AV-Workstations-Production`
-- `MDE-FW-Rules-Servers`
-- `MDE-ASR-LowRisk-Block`
-- `MDE-ASR-Office-Audit`
-
-Cette nomenclature facilite l'identification, le filtrage et la lisibilité des policies. Renommer une policy après déploiement est à éviter, car cela peut casser les références documentaires.
+Catégories : `EDR`, `AV`, `FW`, `FW-Rules`, `ASR`. Le suffixe `Pilot` désigne la version destinée à Wave1 et Wave2.
 
 ## Étapes suivantes
 
-- [03-reference-policies.md](03-reference-policies.md) - liste exhaustive de chaque paramètre dans chaque policy
-- [04-plan-deploiement.md](04-plan-deploiement.md) - calendrier de déploiement semaine par semaine
+- [03-reference-policies.md](03-reference-policies.md) : paramètres de chaque policy
+- [04-plan-deploiement.md](04-plan-deploiement.md) : calendrier de déploiement

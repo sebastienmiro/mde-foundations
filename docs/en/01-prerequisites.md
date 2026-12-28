@@ -79,6 +79,8 @@ The dynamic group rules in this baseline rely on device name prefixes:
 - Workstations: typically `WRK-`, `LAP-`, `PC-`, or similar
 - Servers: typically `SRV-`, `SQL-`, `WEB-`, or similar
 
+For servers, `deviceOSType` is `Windows Server` when they are managed through Security Management for MDE. Rules must cover this value: see [02-architecture.md](02-architecture.md).
+
 If the environment does not follow a strict naming convention, two alternatives:
 
 - **Use an extensionAttribute** in Active Directory (for hybrid-joined devices), populated via a script. This attribute syncs to Entra ID via Entra Connect and can be used in dynamic group rules.

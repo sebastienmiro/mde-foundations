@@ -1,157 +1,121 @@
-# PowerShell deployment scripts
+# MDE Foundations
 
-This directory contains PowerShell scripts to deploy the MDE Foundations baseline via Microsoft Graph. The scripts are designed to be run in order, with optional dry-run mode for validation before applying changes.
+> 🇫🇷 [Version française](README.FR.md)
 
-## Prerequisites
+A community-driven baseline to deploy Microsoft Defender for Endpoint via Microsoft Intune, covering Windows workstations and servers, with a structured group-based approach and progressive deployment strategy.
 
-- PowerShell 7.0 or higher (PowerShell 5.1 is not supported - some Graph SDK cmdlets behave differently)
-- Internet access to install Microsoft Graph PowerShell modules
-- An Entra ID account with one of the following roles:
-  - Global Administrator (for initial deployment)
-  - Intune Administrator + Security Administrator (combined)
-- MDE tenant initialized
-- MDE/Intune connection enabled (see [docs/en/01-prerequisites.md](../docs/en/01-prerequisites.md))
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Blog](https://img.shields.io/badge/Read%20the%20blog-blog.sebastienmiro.fr-blue)](https://blog.sebastienmiro.fr)
 
-## Required Graph permissions
+> ⚠️ **Important** - This baseline is a starting point. It has been designed based on common audit findings and Microsoft recommendations, but it does not fit every context as-is. Each policy must be reviewed against business requirements before deployment.
 
-The scripts request the following delegated permissions on first connection:
+## Why this project
 
-- `Group.ReadWrite.All` - create and manage Entra ID groups
-- `DeviceManagementConfiguration.ReadWrite.All` - create and manage Intune configuration policies
-- `DeviceManagementServiceConfig.ReadWrite.All` - manage Intune service configuration
-- `DeviceManagementApps.ReadWrite.All` - read application assignments
-- `Policy.ReadWrite.ConditionalAccess` - referenced for consistency, not strictly required by these scripts
-- `Directory.Read.All` - read directory information
+MDE configurations encountered in real-world audits are rarely consistent. Common issues:
 
-Consent is requested interactively on first run.
+- Tamper Protection disabled
+- ASR rules stuck in Audit mode indefinitely
+- Antivirus exclusions inherited from legacy products, never reviewed
+- Onboarding scripts deployed via GPO with no consistent inventory
+- Mixed management methods (Intune + GPO + local scripts) without a clear source of truth
+- No distinction between workstations and servers in policy targeting
 
-## Execution sequence
+This project provides a baseline that addresses these issues, with clear separation between catch-all minimums, production policies, and pilot policies, for both workstations and servers.
 
-```mermaid
-flowchart TD
-    A[00-install-prerequisites.ps1<br/>Install Graph modules] --> B[01-create-groups.ps1<br/>Create 5 Entra ID groups]
-    B --> C[02-create-edr-onboarding.ps1<br/>EDR Onboarding policy]
-    C --> D[03-create-antivirus-policies.ps1<br/>5 AV policies]
-    D --> E[04-create-firewall-policies.ps1<br/>3 FW policies]
-    E --> F[05-create-asr-policies.ps1<br/>4 ASR policies]
-    F --> G[06-assign-policies.ps1<br/>Assignment matrix]
-    G --> H[99-verify-deployment.ps1<br/>Validation]
+## What this baseline contains
 
-    style A fill:#cfe8ff
-    style B fill:#cfe8ff
-    style C fill:#d4f4d4
-    style D fill:#d4f4d4
-    style E fill:#d4f4d4
-    style F fill:#d4f4d4
-    style G fill:#ffe8cc
-    style H fill:#fff4cc
-```
+Each device receives a single policy per profile. Policies are self-sufficient and are not stacked.
 
-## Usage
+- Six Entra ID groups: Wave1, Wave2 and production, for workstations and for servers
+- One `Windows-Only` assignment filter
+- One EDR onboarding policy
+- Five antivirus policies: catch-all, workstations, pilot workstations, servers, pilot servers
+- Seven firewall policies: five global configurations and two rule sets for workstations
+- Two ASR policies: `MDE-ASR-Audit-Plus-LSASS` at first, then `MDE-ASR-FullBlock` in waves
+- At tenant level: Tamper Protection, Security Management for MDE, automated investigation in Semi mode
 
-### Initial setup (once)
+## Project status
 
-```powershell
-.\00-install-prerequisites.ps1
-```
-
-This installs the required Microsoft Graph PowerShell modules to the current user scope. No tenant connection is made at this stage.
-
-### Deployment
-
-Run scripts in numbered order. Each script begins by connecting to Microsoft Graph if not already connected.
-
-```powershell
-.\01-create-groups.ps1
-.\02-create-edr-onboarding.ps1
-.\03-create-antivirus-policies.ps1
-.\04-create-firewall-policies.ps1
-.\05-create-asr-policies.ps1
-.\06-assign-policies.ps1
-```
-
-### Dry-run mode
-
-All scripts support a `-WhatIf` switch to preview changes without applying them.
-
-```powershell
-.\01-create-groups.ps1 -WhatIf
-```
-
-In dry-run mode, the script lists every action that would be performed (groups created, policies created, assignments applied) but makes no actual changes to the tenant.
-
-### Verification
-
-After deployment, run the verification script to validate the state of the tenant:
-
-```powershell
-.\99-verify-deployment.ps1
-```
-
-The script checks the existence of expected groups and policies, their settings, and their assignments. A summary is displayed at the end with any inconsistencies detected.
-
-## Customization before execution
-
-Some parameters should be reviewed before running the scripts.
-
-### Naming convention prefixes
-
-In `01-create-groups.ps1`, the dynamic rules for production groups use prefixes (`WRK-`, `SRV-`). Adjust them to match the actual naming convention in the tenant by editing the script header:
-
-```powershell
-$WorkstationPrefix = "WRK-"
-$ServerPrefix      = "SRV-"
-```
-
-### Administration subnets
-
-In `04-create-firewall-policies.ps1`, the server firewall rules reference an administration subnet that must be defined. Adjust the script header:
-
-```powershell
-$AdminSubnet = "10.0.0.0/24"
-```
-
-### Idempotence
-
-All scripts are idempotent. Running them multiple times does not create duplicates. If a group or policy already exists with the expected name, the script updates it rather than creating a new one.
-
-## Disconnection
-
-After deployment, the Graph session can be terminated explicitly:
-
-```powershell
-Disconnect-MgGraph
-```
-
-This is not strictly necessary; the session expires automatically.
-
-## Troubleshooting
-
-If a script fails with an authentication error, verify:
-
-- The Graph PowerShell modules are properly installed (`Get-Module Microsoft.Graph -ListAvailable`)
-- The connection has been established with the correct scopes
-- The account used has the required roles
-
-For Graph-specific errors (HTTP 4xx, 5xx), the script displays the original error message. The most common errors:
-
-| Error | Probable cause |
+| Item | Status |
 |---|---|
-| `Insufficient privileges` | Missing role or scope not granted |
-| `Resource not found` | Reference to an object that does not exist (e.g., a group not yet created) |
-| `Conflicting object` | An object with the same name already exists in another scope |
+| French and English documentation | Available |
+| Scripts `00` (prerequisites) and `01` (groups) | Available |
+| Scripts `02` to `06` and `99` (policies, assignments, verification) | To be written |
+| End-to-end validation in a test tenant | To do |
+| IntuneManagement exports | Planned after validation |
 
-For tenant-side problems (policies that do not apply on devices), see [docs/en/07-troubleshooting.md](../docs/en/07-troubleshooting.md).
+## Deployment method
 
-## Limitations
+Groups are created by script, policies by hand in the Intune admin center.
 
-A few points to be aware of:
+```powershell
+cd scripts
+.\00-install-prerequisites.ps1
+.\01-create-groups.ps1 -WhatIf   # preview
+.\01-create-groups.ps1
+```
 
-- The scripts use the **Settings Catalog** API for some policies and the **Endpoint Security** API for others, depending on what Microsoft exposes. Some parameter names may differ from those in the Intune admin center UI.
-- The Antivirus, Firewall, and ASR policies are created via the Endpoint Security API (`deviceManagement/configurationPolicies`).
-- The EDR Onboarding policy uses the Intune Configuration Profile API (specific intent type).
-- Firewall rules are created as separate Endpoint Security policies, not as inline rules in a configuration policy.
+Policies are then created from the [reference](docs/en/03-policies-reference.md), in the order of the [deployment plan](docs/en/04-deployment-plan.md). See also [scripts/README.md](scripts/README.md).
+
+## Documentation
+
+| Document | Topic |
+|---|---|
+| [01-prerequisites.md](docs/en/01-prerequisites.md) | Licensing, tenant activation, MDE/Intune connection |
+| [02-architecture.md](docs/en/02-architecture.md) | Groups, targeting and assignment matrix |
+| [03-policies-reference.md](docs/en/03-policies-reference.md) | Exhaustive reference of every parameter |
+| [04-deployment-plan.md](docs/en/04-deployment-plan.md) | 11-week progressive deployment calendar |
+| [05-verification.md](docs/en/05-verification.md) | PowerShell commands and portal checks |
+| [06-customization.md](docs/en/06-customization.md) | Adapting the baseline to your context |
+| [07-troubleshooting.md](docs/en/07-troubleshooting.md) | Common issues and resolutions |
+
+## Quick start
+
+1. Verify [prerequisites](docs/en/01-prerequisites.md) are in place
+2. Clone this repository
+3. Create the groups with the scripts, then the policies from the reference
+4. Follow the [deployment plan](docs/en/04-deployment-plan.md)
+5. Validate using the [verification guide](docs/en/05-verification.md)
+
+## Companion blog series
+
+This baseline is accompanied by an 11-part technical series on [blog.sebastienmiro.fr](https://blog.sebastienmiro.fr/series/mde-foundations/) (in French), explaining the rationale behind each policy and each parameter.
+
+| Episode | Topic |
+|---|---|
+| 1 | State of the union, common audit findings |
+| 2 | Workstation licensing and onboarding |
+| 3 | Server licensing and onboarding |
+| 4 | Catch-all strategy and policy targeting |
+| 5 | Antivirus configuration |
+| 6 | Firewall on the three network profiles |
+| 7 | Understanding ASR rules |
+| 8 | Progressive ASR deployment |
+| 9 | Tamper Protection and configuration lockdown |
+| 10 | Investigation and response with MDE |
+| 11 | The MDE Foundations template |
+
+## Contributing
+
+Issues and pull requests are welcome. Identifying missing parameters, incorrect values, or better approaches is encouraged through issue submissions.
+
+Particularly valuable contributions:
+
+- Validation in real-world environments (sandbox or production tenant feedback)
+- Server-specific edge cases (Domain Controllers, Exchange, SQL Server)
+- IntuneManagement exports (once initial validation is complete)
+- Translations and documentation improvements
+
+## Disclaimer
+
+This baseline is provided as-is. No liability is assumed for its use in production. Always review and test in a controlled environment before deploying.
 
 ## License
 
-These scripts are provided under the MIT license, like the rest of the repository.
+[MIT](LICENSE)
+
+## Author
+
+Sébastien Miro - [blog.sebastienmiro.fr](https://blog.sebastienmiro.fr)
+
+CISSP, specializing in Microsoft cloud security.
