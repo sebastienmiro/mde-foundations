@@ -79,6 +79,8 @@ Les règles de groupes dynamiques de ce socle reposent sur les préfixes de nom 
 - Postes : généralement `WRK-`, `LAP-`, `PC-`, ou similaire
 - Serveurs : généralement `SRV-`, `SQL-`, `WEB-`, ou similaire
 
+Pour les serveurs, `deviceOSType` vaut `Windows Server` lorsqu'ils sont gérés par Security Management for MDE. Les règles doivent couvrir cette valeur : voir [02-architecture.md](02-architecture.md).
+
 En l'absence de convention stricte, deux alternatives :
 
 - **Utiliser un extensionAttribute** dans Active Directory (pour les appareils hybrid join), renseigné via un script. Cet attribut se synchronise vers Entra ID via Entra Connect et peut servir dans les règles de groupes dynamiques.

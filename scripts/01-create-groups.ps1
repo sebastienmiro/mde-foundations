@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Creates the five Entra ID groups required by the MDE Foundations baseline.
+    Creates the six Entra ID groups required by the MDE Foundations baseline.
 
 .DESCRIPTION
     Creates the following groups in Entra ID:
-    - MDE-CatchAll-Windows (dynamic)
-    - MDE-Pilot-Workstations (static)
+    - MDE-Pilot-Workstations-Wave1 (static)
+    - MDE-Pilot-Workstations-Wave2 (static)
     - MDE-Production-Workstations (dynamic)
-    - MDE-Pilot-Servers (static)
+    - MDE-Pilot-Servers-Wave1 (static)
+    - MDE-Pilot-Servers-Wave2 (static)
     - MDE-Production-Servers (dynamic)
 
     The dynamic rules use device name prefixes that can be customized via
@@ -28,7 +29,7 @@
 .EXAMPLE
     .\01-create-groups.ps1
 
-    Creates the five groups using default prefixes.
+    Creates the six groups using default prefixes.
 
 .EXAMPLE
     .\01-create-groups.ps1 -WorkstationPrefix "LAP-" -ServerPrefix "SRV-"
@@ -75,32 +76,37 @@ Connect-GraphIfNeeded
 # Define groups
 $groups = @(
     @{
-        DisplayName    = "MDE-CatchAll-Windows"
-        Description    = "MDE Foundations - Catch-all - All Windows devices"
-        MembershipType = "Dynamic"
-        DynamicRule    = '(device.deviceOSType -eq "Windows")'
+        DisplayName    = "MDE-Pilot-Workstations-Wave1"
+        Description    = "MDE Foundations - Pilot workstations, first wave"
+        MembershipType = "Static"
     },
     @{
-        DisplayName    = "MDE-Pilot-Workstations"
-        Description    = "MDE Foundations - Pilot workstations for pre-production validation"
+        DisplayName    = "MDE-Pilot-Workstations-Wave2"
+        Description    = "MDE Foundations - Pilot workstations, second wave"
         MembershipType = "Static"
     },
     @{
         DisplayName    = "MDE-Production-Workstations"
-        Description    = "MDE Foundations - Workstations in production (excluding pilots)"
+        Description    = "MDE Foundations - All production workstations"
         MembershipType = "Dynamic"
         DynamicRule    = "(device.deviceOSType -eq `"Windows`") and (device.displayName -startsWith `"$WorkstationPrefix`")"
     },
     @{
-        DisplayName    = "MDE-Pilot-Servers"
-        Description    = "MDE Foundations - Pilot servers for pre-production validation"
+        DisplayName    = "MDE-Pilot-Servers-Wave1"
+        Description    = "MDE Foundations - Pilot servers, first wave"
         MembershipType = "Static"
     },
     @{
+        DisplayName    = "MDE-Pilot-Servers-Wave2"
+        Description    = "MDE Foundations - Pilot servers, second wave"
+        MembershipType = "Static"
+    },
+    # Servers managed through MDE report "Windows Server", hence -startsWith
+    @{
         DisplayName    = "MDE-Production-Servers"
-        Description    = "MDE Foundations - Servers in production (excluding pilots)"
+        Description    = "MDE Foundations - All production servers"
         MembershipType = "Dynamic"
-        DynamicRule    = "(device.deviceOSType -eq `"Windows`") and (device.displayName -startsWith `"$ServerPrefix`")"
+        DynamicRule    = "(device.deviceOSType -startsWith `"Windows`") and (device.displayName -startsWith `"$ServerPrefix`")"
     }
 )
 
@@ -140,7 +146,7 @@ else {
     Write-Host ""
     Write-Host "Note: dynamic group rules can take 5 to 15 minutes to populate." -ForegroundColor Gray
     Write-Host ""
-    Write-Host "Next step: run .\02-create-edr-onboarding.ps1" -ForegroundColor Cyan
+    Write-Host "Next step: create the policies, see docs/en/03-policies-reference.md" -ForegroundColor Cyan
 }
 
 Write-Host ""

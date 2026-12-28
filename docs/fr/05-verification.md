@@ -125,7 +125,7 @@ Valeurs attendues pour chacun des trois profils (Domain, Private, Public) :
 | Enabled | True |
 | DefaultInboundAction | Block |
 | DefaultOutboundAction | Allow |
-| AllowLocalPolicyMerge | False |
+| AllowLocalPolicyMerge | False (postes), True (serveurs et orphelins) |
 | AllowLocalIPsecPolicyMerge | False |
 
 Lister les règles firewall actives héritées d'Intune :
@@ -156,11 +156,11 @@ Dans le journal Windows, l'événement de tentative bloquée :
 
 ```powershell
 Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" | `
-    Where-Object { $_.Id -eq 5004 } | `
+    Where-Object { $_.Id -eq 5013 } | `
     Select-Object -First 5 TimeCreated, Message
 ```
 
-L'Event ID `5004` correspond à une tentative de modification bloquée par Tamper Protection.
+L'Event ID `5013` correspond à une tentative de modification bloquée par Tamper Protection.
 
 ### Service Sense (sur serveurs Windows Server 2012 R2 et 2016)
 
@@ -254,20 +254,9 @@ Vue par règle et par appareil sur la période sélectionnée. Filtres disponibl
 - Appareil ou utilisateur
 - Plage de dates
 
-Si aucune alerte ASR n'apparaît alors que des règles sont configurées :
+Ce rapport ne dépend pas des alertes EDR. S'il est vide alors que des règles sont configurées, vérifier l'application de la policy ASR dans Intune.
 
-```mermaid
-flowchart TD
-    A[Aucune alerte ASR remontée] --> B{Cloud Block Level<br/>configuré ?}
-    B -->|Default| C[Les alertes EDR ASR<br/>ne sont pas générées<br/>Passer à High]
-    B -->|High ou High Plus| D{Règles en mode<br/>Audit ou Warn ?}
-    D -->|Audit| E[Vérifier la matrice<br/>dans la doc Microsoft]
-    D -->|Warn ou Block| F[Vérifier l'application<br/>réelle des policies<br/>côté Intune]
-
-    style C fill:#ffd4d4
-    style E fill:#ffe8cc
-    style F fill:#fff4cc
-```
+Toutes les règles ne génèrent pas d'alerte EDR. Pour les règles sur Adobe Reader, sur les exécutables reçus par messagerie et sur JavaScript/VBScript, l'alerte demande un Cloud Block Level à `High Plus` ou `Zero Tolerance` ([référence Microsoft](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference)).
 
 ### État de l'onboarding via la console
 
@@ -281,28 +270,21 @@ Quelques requêtes KQL utiles pour vérifier le déploiement à l'échelle.
 
 ### Appareils sans Tamper Protection active
 
-```kql
-DeviceInfo
-| where Timestamp > ago(7d)
-| summarize arg_max(Timestamp, *) by DeviceName
-| where OnboardingStatus == "Onboarded"
-| where IsTamperProtected == false
-| project DeviceName, OSPlatform, OSVersion, LastSeen = Timestamp
-```
+La table `DeviceInfo` ne contient pas l'état de Tamper Protection. Les évaluations de configuration de Defender Vulnerability Management le fournissent :
 
-Tout appareil retourné par cette requête doit être investigué.
+```kql
+DeviceTvmSecureConfigurationAssessment
+| where IsApplicable == true and IsCompliant == false
+| join kind=inner (
+    DeviceTvmSecureConfigurationAssessmentKB
+    | where ConfigurationName has "tamper protection"
+  ) on ConfigurationId
+| project DeviceName, OSPlatform, ConfigurationName, Timestamp
+```
 
 ### Appareils avec Cloud Block Level non conforme
 
-```kql
-DeviceInfo
-| where Timestamp > ago(7d)
-| summarize arg_max(Timestamp, *) by DeviceName
-| where OnboardingStatus == "Onboarded"
-| extend CloudBlockLevel = tostring(MdatpDeviceInfo.CloudBlockLevel)
-| where CloudBlockLevel != "High" and CloudBlockLevel != "HighPlus"
-| project DeviceName, OSPlatform, CloudBlockLevel
-```
+Le niveau n'est pas exposé dans la table `DeviceInfo`. Le contrôler sur un échantillon d'appareils avec `Get-MpPreference` (section Protection cloud ci-dessus) et dans l'état d'application des policies antivirus dans Intune.
 
 ### Détections ASR par règle sur les 30 derniers jours
 
@@ -332,8 +314,8 @@ Après déploiement complet, valider l'ensemble des points suivants.
 
 ### Côté infrastructure
 
-- [ ] Les cinq groupes Entra ID sont créés et leurs règles dynamiques sont fonctionnelles
-- [ ] Toutes les policies du socle sont déployées (13 policies au total)
+- [ ] Les six groupes Entra ID sont créés et leurs règles dynamiques sont fonctionnelles
+- [ ] Toutes les policies du socle sont déployées (15 policies au total)
 - [ ] Les affectations correspondent à la matrice d'affectation
 - [ ] Tamper Protection est activée au niveau tenant
 - [ ] Security Management for MDE est activé si nécessaire
@@ -347,7 +329,8 @@ Sur au moins trois postes et deux serveurs :
 - [ ] Tamper Protection active et test de modification bloqué
 - [ ] Cloud Block Level à High (ou High Plus pour les pilotes)
 - [ ] Firewall actif sur les trois profils avec les valeurs attendues
-- [ ] Règles ASR du catch-all configurées
+- [ ] Règles ASR conformes à la phase en cours (Audit ou FullBlock)
+- [ ] Une seule policy antivirus et une seule configuration globale de firewall par appareil
 - [ ] Service Sense en cours d'exécution
 - [ ] OnboardingState à 1
 
@@ -356,7 +339,7 @@ Sur au moins trois postes et deux serveurs :
 - [ ] Aucun statut `Erreur` durable sur les policies (au-delà de 48h)
 - [ ] Les statuts `Conflit` sont tracés et expliqués
 - [ ] Les appareils remontent correctement dans l'inventaire MDE
-- [ ] Les premières alertes ASR apparaissent dans le dashboard (catch-all en Block)
+- [ ] Les événements ASR apparaissent dans le rapport
 
 ## Étapes suivantes
 

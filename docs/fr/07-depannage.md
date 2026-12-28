@@ -123,54 +123,50 @@ Si une policy reste en statut `En attente` au-delà de 24h :
 - Redémarrer l'appareil si nécessaire
 - Vérifier que l'appareil est bien dans le groupe ciblé par la policy (membership dynamique éventuellement non encore évaluée)
 
-## Problèmes spécifiques au catch-all et à la superposition
+## Problèmes de ciblage
 
-### Symptôme : un appareil ne reçoit pas le catch-all
+### Symptôme : un appareil ne reçoit pas les policies catch-all
 
-Causes possibles :
+- L'appareil est membre de l'un des six groupes, qui sont exclus du catch-all. C'est le comportement attendu.
+- L'appareil n'est pas enregistré dans Entra ID.
+- L'appareil est géré par Security Management for MDE. Microsoft ne précise pas si `All Devices` contient ces appareils. S'il ne reçoit rien, l'ajouter à un groupe spécifique.
+- L'appareil est un poste personnel simplement enregistré dans Entra ID, écarté par le filtre `Windows-Only`.
 
-- L'appareil n'est pas enregistré dans Entra ID (poste workgroup, serveur domain-only sans hybrid join)
-- La règle dynamique du groupe `MDE-CatchAll-Windows` n'a pas encore évalué l'appareil (délai habituel : 5 à 15 minutes)
-- L'appareil est sur un OS non Windows (filtre `deviceOSType -eq "Windows"`)
+### Symptôme : un appareil reçoit le catch-all au lieu des policies de production
 
-Vérification : `intune.microsoft.com > Groups > MDE-CatchAll-Windows > Members`
+- Son nom ne correspond pas au préfixe attendu (`WRK-`, `SRV-`).
+- L'`extensionAttribute` utilisé dans la règle n'est pas renseigné ou pas synchronisé.
+- C'est un serveur géré par MDE et la règle du groupe utilise `deviceOSType -eq "Windows"`. Sa valeur est `Windows Server` : utiliser `-startsWith "Windows"`.
 
-### Symptôme : un appareil reçoit le catch-all mais pas la couche production
+### Symptôme : un appareil reçoit deux policies du même profil
 
-Causes possibles :
-
-- Le nom de l'appareil ne correspond pas au préfixe attendu (`WRK-`, `SRV-`)
-- L'`extensionAttribute` utilisé dans la règle dynamique n'est pas renseigné ou pas synchronisé
-- L'appareil est dans le groupe pilote, ce qui peut être souhaité ou non selon l'intention
+Une exclusion manque dans l'affectation. Comparer avec la matrice de [02-architecture.md](02-architecture.md#matrice-daffectation).
 
 Vérification de l'appartenance aux groupes :
 
 ```powershell
-# Via Microsoft Graph PowerShell
 Connect-MgGraph -Scopes "GroupMember.Read.All", "Directory.Read.All"
 $device = Get-MgDevice -Filter "displayName eq 'WRK-001'"
 Get-MgDeviceMemberOf -DeviceId $device.Id
 ```
 
+## Problèmes de firewall
+
+### Symptôme : un serveur ne répond plus en RDP, en WinRM ou sur ses ports applicatifs
+
+La policy appliquée a `Allow Local Policy Merge` à `False` et les règles locales du serveur sont ignorées.
+
+1. Vérifier la valeur depuis la console : `Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name, AllowLocalPolicyMerge`.
+2. Contrôler que le serveur reçoit `MDE-FW-Servers` et non une policy destinée aux postes.
+3. Remettre le paramètre à `True`, puis synchroniser.
+
 ## Problèmes ASR
 
 ### Symptôme : aucune alerte ASR ne remonte dans le portail
 
-```mermaid
-flowchart TD
-    A[Aucune alerte ASR<br/>dans le portail MDE] --> B{Cloud Block Level<br/>configuré ?}
-    B -->|Default ou Disabled| C[Passer Cloud Block Level<br/>à High minimum<br/>via policy AV]
-    B -->|High ou High Plus| D{Règles ASR<br/>dans quel mode ?}
-    D -->|Audit uniquement| E[Vérifier que les règles<br/>génèrent des alertes en Audit<br/>selon la matrice Microsoft]
-    D -->|Warn ou Block| F{Policies bien appliquées<br/>côté Intune ?}
-    F -->|Non| G[Diagnostiquer le déploiement<br/>des policies]
-    F -->|Oui| H[Vérifier les exclusions<br/>peut-être trop larges]
-
-    style C fill:#ffd4d4
-    style E fill:#fff4cc
-    style G fill:#fff4cc
-    style H fill:#fff4cc
-```
+1. Ouvrir `Reports > Attack surface reduction rules`. Si des événements y figurent, la règle fonctionne et ne génère simplement pas d'alerte EDR.
+2. Consulter la [référence Microsoft](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference) pour savoir si la règle génère une alerte. Trois règles demandent un Cloud Block Level à `High Plus` ou `Zero Tolerance`.
+3. Si le rapport est vide, vérifier l'application de la policy ASR et l'absence d'une seconde policy définissant la même règle. Intune n'applique pas un réglage en conflit.
 
 ### Symptôme : faux positif persistant sur une règle ASR
 

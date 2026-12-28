@@ -131,24 +131,15 @@ ASR exclusions work differently from antivirus exclusions. Always use per-rule e
 
 ### Per-rule ASR exclusion structure
 
-Format: `{Rule GUID}|{Process path}`
-
-Example to exclude a business process from the `Block all Office applications from creating child processes` rule:
+In Intune, the *ASR Only Per Rule Exclusions* section appears under each rule whose mode is configured. Enter the file or folder path. Example for the `Block all Office applications from creating child processes` rule:
 
 ```
-d4f940ab-401b-4efc-aadc-ad5f3c50688a|C:\Program Files\BusinessApp\BusinessApp.exe
+C:\Program Files\BusinessApp\BusinessApp.exe
 ```
 
-### ASR exclusion policy
+### Where exclusions live
 
-Create a dedicated policy:
-
-| Field | Value |
-|---|---|
-| Name | MDE-ASR-Exclusions |
-| Profile | Attack Surface Reduction Rules |
-| Parameter | ASR Only Per Rule Exclusions |
-| Assignment | All groups requiring the exclusion |
+Exclusions are entered in `MDE-ASR-FullBlock`. An exclusion-only policy is not possible: see [03-policies-reference.md](03-policies-reference.md#per-rule-exclusions). Keep the exclusion register separately.
 
 ## Additional firewall rules
 
@@ -159,13 +150,11 @@ The baseline lays down basic rules. For application-specific rules (IIS, SQL Ser
 ```mermaid
 flowchart TD
     A[IIS servers] --> B[Group MDE-Servers-IIS]
-    B --> C[Catch-all baseline<br/>already applied]
-    B --> D[Server rules<br/>already applied]
+    B --> C[MDE-FW-Servers<br/>global configuration]
     B --> E[New policy<br/>MDE-FW-Rules-IIS]
     E --> F[Allow Inbound HTTPS 443<br/>Allow Inbound HTTP 80 redirect]
 
     style C fill:#cfe8ff
-    style D fill:#d4f4d4
     style E fill:#ffe8cc
 ```
 
@@ -208,14 +197,12 @@ If the team is new to MDE and its operation, plan a skill ramp-up period before 
 
 ### Developer workstations
 
-Developer workstations have atypical usage (compilation, execution of unsigned binaries, scripts). They trigger more ASR rules.
+Developer workstations compile and run unsigned binaries. They trigger more ASR rules.
 
-Recommended approach:
-
-- Create a dedicated `MDE-Developers-Workstations` group
-- Deploy standard AV and FW policies to it
-- For ASR Office, use Warn mode rather than Block on this group (assuming developers are warned and capable of unblocking a false positive knowingly)
-- Maintain an exclusion list specific to development tools used
+- Create a `MDE-Developers-Workstations` group and a complete ASR policy, `MDE-ASR-Developers`.
+- Use Warn mode in it for the rules that support it. The Office code injection rule only accepts Audit or Block, and the LSASS rule stays in Block.
+- Exclude this group from `MDE-ASR-FullBlock` and `MDE-ASR-Audit-Plus-LSASS`, so these workstations receive a single ASR policy.
+- Keep the workstation antivirus and firewall policies on them.
 
 ### Hyper-V virtualization servers
 
@@ -227,7 +214,8 @@ If explicit exclusion management is preferred for audit reasons, disable Auto Ex
 
 Domain controllers are particularly sensitive servers. Some recommendations:
 
-- Assign domain controllers to the `MDE-Pilot-Servers` group even in production, to benefit from High Plus Cloud Block Level and quickly identify any suspicious behavior
+- Bring them in last, once other servers are validated. They do not belong in the Wave1 groups
+- If they are managed through Security Management for MDE, enable it explicitly for domain controllers. Firewall policies are not supported on them
 - Verify that AD DS role automatic exclusions are correctly applied
 - Enable Live Response on these servers (requires MDE P2)
 - Define a priority investigation procedure in case of EDR alert
@@ -236,7 +224,7 @@ Domain controllers are particularly sensitive servers. Some recommendations:
 
 For environments subject to strong regulatory requirements, several adjustments:
 
-- Disable `Disable Auto Exclusions` to manage all exclusions explicitly and auditably
+- Set `Disable Auto Exclusions` to `Enabled` to manage all exclusions explicitly and auditably
 - Configure `Submit Samples Consent` to `Never send` or `Always prompt` depending on data classification
 - Track all policy changes in an independent registry
 - Schedule quarterly configuration reviews rather than semi-annual

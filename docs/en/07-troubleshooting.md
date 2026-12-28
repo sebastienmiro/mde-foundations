@@ -123,54 +123,50 @@ If a policy remains in `Pending` status beyond 24h:
 - Restart the device if necessary
 - Verify the device is in the group targeted by the policy (dynamic membership possibly not yet evaluated)
 
-## Catch-all and layering specific problems
+## Targeting problems
 
-### Symptom: a device does not receive the catch-all
+### Symptom: a device does not receive the catch-all policies
 
-Possible causes:
+- The device is a member of one of the six groups, which are excluded from the catch-all. This is expected.
+- The device is not registered in Entra ID.
+- The device is managed through Security Management for MDE. Microsoft does not state whether `All Devices` contains these devices. If it receives nothing, add it to a specific group.
+- The device is a personal workstation only registered in Entra ID, left out by the `Windows-Only` filter.
 
-- Device is not registered in Entra ID (workgroup workstation, domain-only server without hybrid join)
-- The `MDE-CatchAll-Windows` dynamic rule has not yet evaluated the device (typical delay: 5 to 15 minutes)
-- Device is on a non-Windows OS (`deviceOSType -eq "Windows"` filter)
+### Symptom: a device receives the catch-all instead of the production policies
 
-Verification: `intune.microsoft.com > Groups > MDE-CatchAll-Windows > Members`
+- Its name does not match the expected prefix (`WRK-`, `SRV-`).
+- The `extensionAttribute` used in the rule is not populated or not synced.
+- It is a server managed by MDE and the group rule uses `deviceOSType -eq "Windows"`. Its value is `Windows Server`: use `-startsWith "Windows"`.
 
-### Symptom: a device receives the catch-all but not the production layer
+### Symptom: a device receives two policies of the same profile
 
-Possible causes:
-
-- Device name does not match the expected prefix (`WRK-`, `SRV-`)
-- The `extensionAttribute` used in the dynamic rule is not populated or not synced
-- Device is in the pilot group, which may or may not be intended
+An exclusion is missing from the assignment. Compare with the matrix in [02-architecture.md](02-architecture.md#assignment-matrix).
 
 Group membership verification:
 
 ```powershell
-# Via Microsoft Graph PowerShell
 Connect-MgGraph -Scopes "GroupMember.Read.All", "Directory.Read.All"
 $device = Get-MgDevice -Filter "displayName eq 'WRK-001'"
 Get-MgDeviceMemberOf -DeviceId $device.Id
 ```
 
+## Firewall problems
+
+### Symptom: a server no longer answers over RDP, WinRM or its application ports
+
+The applied policy has `Allow Local Policy Merge` set to `False` and the server's local rules are ignored.
+
+1. Check the value from the console: `Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name, AllowLocalPolicyMerge`.
+2. Make sure the server receives `MDE-FW-Servers` and not a workstation policy.
+3. Set the value back to `True`, then synchronize.
+
 ## ASR problems
 
 ### Symptom: no ASR alert reports in the portal
 
-```mermaid
-flowchart TD
-    A[No ASR alert<br/>in MDE portal] --> B{Cloud Block Level<br/>configured?}
-    B -->|Default or Disabled| C[Set Cloud Block Level<br/>to High minimum<br/>via AV policy]
-    B -->|High or High Plus| D{ASR rules<br/>in which mode?}
-    D -->|Audit only| E[Check rules generate alerts<br/>in Audit per Microsoft matrix]
-    D -->|Warn or Block| F{Policies correctly applied<br/>in Intune?}
-    F -->|No| G[Diagnose policy<br/>deployment]
-    F -->|Yes| H[Check exclusions<br/>possibly too broad]
-
-    style C fill:#ffd4d4
-    style E fill:#fff4cc
-    style G fill:#fff4cc
-    style H fill:#fff4cc
-```
+1. Open `Reports > Attack surface reduction rules`. If events are listed, the rule works and simply does not generate an EDR alert.
+2. Check the [Microsoft reference](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference) to see whether the rule generates an alert. Three rules require a Cloud Block Level of `High Plus` or `Zero Tolerance`.
+3. If the report is empty, check that the ASR policy is applied and that no second policy sets the same rule. Intune does not apply a conflicting setting.
 
 ### Symptom: persistent false positive on an ASR rule
 
